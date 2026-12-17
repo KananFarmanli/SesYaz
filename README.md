@@ -148,11 +148,15 @@ macOS спросит сама, но если окно не появилось �
 Меню → «Открыть настройки (config.json)». После правки — меню → «Перечитать настройки».
 Файл лежит в `~/Library/Application Support/SesYaz/config.json`.
 
+Если в файле ошибка (лишняя запятая и т. п.), приложение скажет, в какой строке, поработает на настройках по умолчанию и **не тронет ваш файл** — исправьте его и снова нажмите «Перечитать настройки». Неверное значение одного поля (например, `"whisperPort": -1`) заменяется на значение по умолчанию, остальные поля остаются вашими.
+
 | Поле | По умолчанию | Что это |
 |---|---|---|
 | `whisperModelPath` | `~/Library/Application Support/SesYaz/models/ggml-large-v3.bin` | файл модели Whisper (удобнее выбирать в меню) |
 | `whisperServerPath` | `/opt/homebrew/bin/whisper-server` | путь к серверу whisper.cpp |
+| `whisperHost` | `127.0.0.1` | адрес локального сервера распознавания |
 | `whisperPort` | `8178` | порт локального сервера распознавания |
+| `startWhisperServer` | `true` | запускать whisper-server вместе с приложением; `false` — если запускаете его сами |
 | `whisperThreads` | `6` | потоки процессора для Whisper |
 | `enabledLanguages` | `["az", "ru", "en"]` | включённые языки речи |
 | `splitByPauses` | `true` | резать запись по паузам: у каждого куска свой язык, и куски распознаются ещё во время записи |
@@ -162,11 +166,13 @@ macOS спросит сама, но если окно не появилось �
 | `vocabulary` | Claude Code, VS Code, React… | ваши частые слова и названия (особенно английские) — Whisper будет писать их правильно |
 | `ollamaModel` | `qwen3:8b` | модель для промптов |
 | `ollamaURL` | `http://127.0.0.1:11434` | адрес Ollama |
+| `ollamaKeepAlive` | `10m` | сколько Ollama держит модель в памяти после промпта (`10m`, `1h`, `0` — сразу выгружать). Модель занимает ~5 ГБ; если Mac просит память, приложение выгружает её само |
 | `promptLanguage` | `ru` | язык готового промпта: `ru`, `en` или `same` (как говорили) |
 | `customSystemPrompt` | пусто | своя инструкция для модели вместо встроенной |
 | `triggerKey` | `fn` | `fn`, `rightOption`, `rightCommand`, `rightControl` |
 | `structureModifier` | `shift` | `shift`, `control`, `option`, `command` |
 | `minRecordingSeconds` | `0.4` | короче — считается случайным нажатием |
+| `maxRecordingSeconds` | `300` | дольше запись останавливается сама (на случай, если отпускание клавиши потерялось) |
 | `silenceRMSThreshold` | `0.003` | порог тишины; если тихий микрофон «не слышит» — уменьшите |
 | `restoreClipboard` | `true` | возвращать прежний буфер обмена |
 | `pressEnterAfterPaste` | `false` | нажимать Enter после вставки (сразу отправлять в терминал) |
@@ -226,10 +232,13 @@ macOS спросит сама, но если окно не появилось �
   ```bash
   tccutil reset Accessibility local.sesyaz.app
   tccutil reset ListenEvent local.sesyaz.app
+  tccutil reset Microphone local.sesyaz.app
   ```
   Чтобы этого не было, один раз выполните `./make-cert.sh`. Он создаёт локальный сертификат «SesYaz Local» в отдельной связке ключей, и `./build.sh` дальше подписывает им сам. После этого выдайте разрешения ещё раз, и при следующих пересборках они уже не слетают. Можно и свой сертификат из «Связки ключей»: `SIGN_IDENTITY="Имя" ./build.sh install`.
 - **В тексте появляются переводы на английский** («Знаешь, что… So, you know what…»). Так бывает, если в `whisperPrompt` фраза записана с переводом на другие языки. Очистите `whisperPrompt` или напишите туда фразу без переводов.
-- **«whisper-server завершился».** Смотрите меню → «Открыть логи» → `whisper-server.log`. Чаще всего это неверный путь к модели.
+- **«whisper-server завершился».** Смотрите меню → «Открыть логи» → `whisper-server.log` (лог дописывается, так что видно и прошлые падения). Чаще всего это неверный путь к модели. Если сервер падает сам, приложение поднимает его снова; если падает раз за разом — сообщает об этом.
+- **Распознавание не получилось** (сервер перезапускался, завис и т. п.). Запись не теряется: меню → «Повторить распознавание». Если долго ждать — меню → «Отменить обработку».
+- **Нажал клавишу, а появилось «Ещё обрабатываю прошлую запись».** Предыдущая запись ещё распознаётся или превращается в промпт — подождите галочку и нажмите снова.
 - **Промпт не получается.** Ollama не запущена: `brew services start ollama`. Или модель не скачана: `ollama pull qwen3:8b`. В этом случае SəsYaz вставит текст без обработки, чтобы слова не потерялись.
 - **Многострочный промпт в обычном терминале запускает строки как команды.** Вставляйте промпты в Claude Code или другое поле ввода, а не в голую командную строку. Или в `customSystemPrompt` попросите модель писать в одну строку.
 - **Whisper пишет «Продолжение следует…» или «Субтитры сделал…».** Это его известная «фантазия» на тишине. Такие фразы приложение отбрасывает само; если проскакивает другая — увеличьте `silenceRMSThreshold`.
@@ -242,24 +251,45 @@ macOS спросит сама, но если окно не появилось �
 SesYaz/
 ├─ Package.swift            — Swift Package (собирается без Xcode)
 ├─ build.sh                 — сборка SesYaz.app и установка в /Applications
+├─ test.sh                  — тесты (тоже без Xcode)
 ├─ make-cert.sh             — постоянный сертификат подписи, чтобы разрешения не слетали
 ├─ setup.sh                 — whisper.cpp, Ollama и модели через Homebrew
 ├─ Resources/Info.plist     — описание приложения и текст запроса микрофона
-└─ Sources/SesYaz/
-   ├─ App.swift             — точка входа
-   ├─ AppDelegate.swift     — меню, состояния, весь сценарий «записал → распознал → вставил»
-   ├─ HotkeyMonitor.swift   — перехват Fn и второй клавиши (CGEventTap)
-   ├─ AudioRecorder.swift   — запись микрофона в 16 кГц моно + WAV
-   ├─ WhisperService.swift  — запуск whisper-server и распознавание с выбором языка по кускам
-   ├─ Segmenter.swift       — нарезка записи по паузам
-   ├─ LiveTranscription.swift — распознавание кусков прямо во время записи
-   ├─ Overlay.swift         — панель внизу экрана: капсула, эквалайзер, загрузка
-   ├─ Recordings.swift      — последние записи для разбора ошибок (если включено)
-   ├─ PromptStructurer.swift — превращение текста в промпт через Ollama
-   ├─ Paster.swift          — вставка через буфер обмена и ⌘V
-   └─ Config.swift          — настройки, пути, лог
+├─ Sources/SesYaz/App.swift — точка входа (только запуск)
+├─ Sources/SesYazCore/      — всё приложение
+│  ├─ App/
+│  │  ├─ AppDelegate.swift          — собирает части вместе, сигналы, сон, нехватка памяти
+│  │  ├─ DictationController.swift  — сценарий «записал → распознал → (промпт) → вставил», повтор и отмена
+│  │  ├─ LiveTranscription.swift    — распознавание кусков прямо во время записи
+│  │  ├─ StatusBarController.swift  — иконка и меню
+│  │  └─ AppStatus.swift            — строка состояния, ошибки, звуки
+│  ├─ Domain/               — чистая логика без системы (её проверяют тесты)
+│  │  ├─ HotkeyStateMachine.swift   — что значит каждое нажатие клавиши
+│  │  ├─ Segmenter.swift            — нарезка записи по паузам
+│  │  ├─ LanguagePolicy.swift       — выбор языка куска, подсказка Whisper
+│  │  ├─ TranscriptCleaner.swift    — чистка текста от «фантазий» Whisper
+│  │  ├─ PromptTemplate.swift       — инструкция для модели промптов
+│  │  ├─ RecordingGate.swift        — случайное нажатие / тишина / речь
+│  │  └─ PCM.swift                  — громкость и WAV
+│  ├─ Config/               — настройки (config.json), клавиши, пути
+│  ├─ Services/
+│  │  ├─ WhisperServer.swift        — запуск, перезапуск и остановка whisper-server
+│  │  ├─ WhisperClient.swift        — HTTP-запросы к нему
+│  │  ├─ WhisperTranscriber.swift   — распознавание с выбором языка
+│  │  ├─ OllamaClient.swift         — промпты через Ollama
+│  │  ├─ AudioRecorder.swift        — микрофон → 16 кГц моно
+│  │  ├─ HotkeyMonitor.swift        — перехват клавиши (CGEventTap)
+│  │  ├─ Paster.swift               — вставка через буфер обмена и ⌘V
+│  │  ├─ Permissions.swift          — разрешения macOS
+│  │  ├─ Recordings.swift           — последние записи для разбора ошибок
+│  │  └─ ProcessTools.swift         — поиск whisper-server, оставшегося от прошлого запуска
+│  ├─ UI/                   — панель на экране
+│  └─ Support/              — лог и ошибки
+└─ Tests/SesYazCoreTests/   — тесты
 ```
+
+Тесты: `./test.sh`. Проверка запуска и перезапуска whisper-server на настоящих процессах (с фальшивым сервером вместо модели) включается переменной `SESYAZ_FAKE_WHISPER=/путь/к/фальшивому/whisper-server`.
 
 Проект можно открыть и в Xcode: File → Open → `Package.swift`.
 
-Логи: `~/Library/Logs/SesYaz/app.log` и `whisper-server.log`.
+Логи: `~/Library/Logs/SesYaz/app.log` и `whisper-server.log` (больше 2 и 5 МБ — старая часть переезжает в `.log.1`).
