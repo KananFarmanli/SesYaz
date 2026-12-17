@@ -9,9 +9,16 @@ import Foundation
 /// он в любом случае обрабатывает окно в 30 секунд.
 @MainActor
 final class LiveTranscription {
-    private let whisper: WhisperService
-    /// Что уже записано, начиная с указанного сэмпла (запись при этом продолжается).
-    private let snapshot: (Int) -> [Float]
+    /// Откуда брать записанный звук (запись при этом продолжается).
+    struct Source {
+        /// Что записано, начиная с указанного сэмпла.
+        let samples: (Int) -> [Float]
+        /// Громкость 20-мс кадров всей записи (для порога тишины).
+        let frameEnergies: () -> [Float]
+    }
+
+    private let transcriber: any PieceTranscriber
+    private let source: Source
     private let config: Config
 
     /// До какого сэмпла запись уже нарезана и отдана в распознавание.
@@ -21,23 +28,19 @@ final class LiveTranscription {
     private var poller: Task<Void, Never>?
     /// Куски распознаются строго по очереди: каждый ждёт предыдущий.
     private var tasks: [Task<Void, Never>] = []
-    private var parts: [String] = []
-    private var context = ""
+    private var transcript = TranscriptAccumulator()
     private var failure: Error?
-    private var total = 0
-    private var done = 0
+    /// Сколько кусков отдано в распознавание.
+    private(set) var piecesSent = 0
     /// Что получилось по кускам — для сохранённых записей и отладки.
     private(set) var report: [String] = []
-
-    /// (готово, всего).
-    var onProgress: ((Int, Int) -> Void)?
 
     /// Монолог без нормальных пауз дольше этого режем по самой длинной паузе, что есть.
     private static let maxLiveChunkSeconds = 20.0
 
-    init(whisper: WhisperService, config: Config, snapshot: @escaping (Int) -> [Float]) {
-        self.whisper = whisper
-        self.snapshot = snapshot
+    init(transcriber: any PieceTranscriber, config: Config, source: Source) {
+        self.transcriber = transcriber
+        self.source = source
         self.config = config
         self.lastThreshold = config.silenceRMSThreshold
     }
@@ -53,15 +56,13 @@ final class LiveTranscription {
     }
 
     /// Смотрит, что записано после последнего разреза, и отдаёт законченные фразы.
-    private func scan() {
-        let all = snapshot(0)
-        guard committed < all.count else { return }
-        let tail = Array(all[committed...])
-        let rate = Double(Segmenter.sampleRate)
+    func scan() {
+        let tail = source.samples(committed)
         // Пока записано меньше, чем на кусок с паузой, резать нечего.
-        guard Double(tail.count) >= (config.minSegmentSeconds + 0.5) * rate else { return }
+        guard PCM.seconds(tail.count) >= config.minSegmentSeconds + 0.5 else { return }
 
-        let threshold = Segmenter.silenceThreshold(all, silenceFloor: config.silenceRMSThreshold)
+        let threshold = Segmenter.silenceThreshold(energies: source.frameEnergies(),
+                                                   silenceFloor: config.silenceRMSThreshold)
         lastThreshold = threshold
         guard let analysis = Segmenter.analyze(tail,
                                                minPauseMs: config.minPauseMs,
@@ -76,7 +77,7 @@ final class LiveTranscription {
             let closed = Array(analysis.bounds.dropLast())
             Segmenter.pieces(tail, bounds: closed, threshold: threshold, keepSilent: false).forEach(enqueue)
             committed += closed[closed.count - 1].end
-        } else if Double(tail.count) > Self.maxLiveChunkSeconds * rate,
+        } else if PCM.seconds(tail.count) > Self.maxLiveChunkSeconds,
                   let cut = Segmenter.longestPauseCut(tail, threshold: threshold,
                                                       minHeadSeconds: config.minSegmentSeconds) {
             // Долго говорят без пауз: режем по самой длинной из коротких пауз, чтобы не копилось.
@@ -87,27 +88,21 @@ final class LiveTranscription {
     }
 
     private func enqueue(_ piece: [Float]) {
-        total += 1
-        let number = total
-        onProgress?(done, total)
+        piecesSent += 1
+        let number = piecesSent
         let previous = tasks.last
         let task = Task { [weak self] in
             await previous?.value
             guard let self, !Task.isCancelled, self.failure == nil else { return }
             do {
-                let result = try await self.whisper.transcribePiece(piece, context: self.context)
-                let line = "Кусок \(number) (\(String(format: "%.1f", Double(piece.count) / Double(Segmenter.sampleRate))) с, \(result.language)): \(result.text)"
+                let result = try await self.transcriber.transcribePiece(piece, context: self.transcript.context)
+                let line = "Кусок \(number) (\(String(format: "%.1f", PCM.seconds(piece.count))) с, \(result.language)): \(result.text)"
                 Log.write(line)
                 self.report.append(line)
-                if !result.text.isEmpty {
-                    self.parts.append(result.text)
-                    self.context = String((self.context + " " + result.text).suffix(220))
-                }
+                self.transcript.add(result.text)
             } catch {
                 if !Task.isCancelled { self.failure = error }
             }
-            self.done += 1
-            self.onProgress?(self.done, self.total)
         }
         tasks.append(task)
     }
@@ -127,21 +122,22 @@ final class LiveTranscription {
                                                 threshold: threshold) {
                 var pieces = Segmenter.pieces(tail, bounds: analysis.bounds, threshold: threshold, keepSilent: true)
                 // Хвост после последней паузы бывает просто тишиной: на ней Whisper «сочиняет».
+                // Короткие хвосты с речью («Что думаешь?») при этом остаются.
                 pieces = pieces.filter { Segmenter.hasSpeech($0, threshold: threshold) }
                 // Пауз не было вовсе, а речь тихая — отдаём всё как есть, лучше так, чем ничего.
-                if pieces.isEmpty && total == 0 { pieces = [tail] }
+                if pieces.isEmpty && piecesSent == 0 { pieces = [tail] }
                 pieces.forEach(enqueue)
-            } else if total == 0 || Segmenter.hasSpeech(tail, threshold: lastThreshold) {
+            } else if piecesSent == 0 || Segmenter.hasSpeech(tail, threshold: lastThreshold) {
                 enqueue(tail)
             }
         }
 
         for task in tasks { await task.value }
         if let failure { throw failure }
-        return WhisperService.clean(parts.joined(separator: " "))
+        return transcript.text
     }
 
-    /// Запись отменили (шорткат, слишком короткое нажатие, тишина).
+    /// Запись отменили (шорткат, слишком короткое нажатие, тишина, отмена обработки).
     func cancel() {
         poller?.cancel()
         poller = nil

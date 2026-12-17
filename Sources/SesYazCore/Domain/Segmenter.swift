@@ -4,8 +4,9 @@ import Foundation
 /// Пример: «Bu tətbiqi aç… (пауза) …и потом open the settings» → три куска, три языка.
 /// Те же паузы позволяют распознавать речь, пока клавиша ещё зажата (см. LiveTranscription).
 enum Segmenter {
-    static let sampleRate = 16_000
-    private static let frame = 320 // 20 мс
+    /// Длина кадра для поиска пауз: 20 мс.
+    static let frameLength = 320
+    static let framesPerSecond = PCM.sampleRate / frameLength
 
     struct Analysis {
         /// Границы кусков в сэмплах: [start, end).
@@ -14,18 +15,18 @@ enum Segmenter {
         let threshold: Float
     }
 
-    /// Громкость каждого 20-мс кадра.
-    private static func frameEnergy(_ samples: [Float]) -> [Float] {
-        let frameCount = samples.count / frame
+    /// Громкость каждого 20-мс кадра (неполный последний кадр не считается).
+    static func frameEnergies(_ samples: [Float]) -> [Float] {
+        let frameCount = samples.count / frameLength
         var energy = [Float](repeating: 0, count: frameCount)
         for i in 0..<frameCount {
             var sum: Float = 0
-            let base = i * frame
-            for j in 0..<frame {
+            let base = i * frameLength
+            for j in 0..<frameLength {
                 let s = samples[base + j]
                 sum += s * s
             }
-            energy[i] = (sum / Float(frame)).squareRoot()
+            energy[i] = (sum / Float(frameLength)).squareRoot()
         }
         return energy
     }
@@ -34,13 +35,13 @@ enum Segmenter {
     /// Считать его надо по всей записи: по нескольким секундам почти сплошной речи
     /// «шум» получается завышенным, и паузами начинают считаться тихие места внутри фраз.
     static func silenceThreshold(_ samples: [Float], silenceFloor: Float) -> Float {
-        let energy = frameEnergy(samples)
-        guard energy.count > 10 else { return silenceFloor }
-        return threshold(energy: energy, silenceFloor: silenceFloor)
+        silenceThreshold(energies: frameEnergies(samples), silenceFloor: silenceFloor)
     }
 
-    private static func threshold(energy: [Float], silenceFloor: Float) -> Float {
-        let sorted = energy.sorted()
+    /// То же по уже посчитанной громкости кадров (её копит AudioRecorder во время записи).
+    static func silenceThreshold(energies: [Float], silenceFloor: Float) -> Float {
+        guard energies.count > 10 else { return silenceFloor }
+        let sorted = energies.sorted()
         let noise = sorted[max(0, sorted.count / 10)]
         let peak = sorted[min(sorted.count - 1, sorted.count * 95 / 100)]
         return max(silenceFloor, noise * 2.5, peak * 0.08)
@@ -57,10 +58,10 @@ enum Segmenter {
                         silenceFloor: Float,
                         threshold knownThreshold: Float? = nil,
                         live: Bool = false) -> Analysis? {
-        let energy = frameEnergy(samples)
+        let energy = frameEnergies(samples)
         let frameCount = energy.count
         guard frameCount > 10 else { return nil }
-        let threshold = knownThreshold ?? Self.threshold(energy: energy, silenceFloor: silenceFloor)
+        let threshold = knownThreshold ?? silenceThreshold(energies: energy, silenceFloor: silenceFloor)
 
         // Ищем паузы нужной длины и режем посередине каждой.
         let minPauseFrames = max(5, minPauseMs / 20)
@@ -71,7 +72,7 @@ enum Segmenter {
                 if runStart == nil { runStart = i }
             } else if let start = runStart {
                 if i - start >= minPauseFrames && start > 0 {
-                    cuts.append(((start + i) / 2) * frame)
+                    cuts.append(((start + i) / 2) * frameLength)
                 }
                 runStart = nil
             }
@@ -79,7 +80,7 @@ enum Segmenter {
         // Запись кончается долгой паузой: фраза договорена, её можно отдавать в Whisper.
         let trailingPauseFrames = max(minPauseFrames, 35) // от 0.7 с
         if live, let start = runStart, start > 0, frameCount - start >= trailingPauseFrames {
-            cuts.append((start + minPauseFrames / 2) * frame)
+            cuts.append((start + minPauseFrames / 2) * frameLength)
         }
 
         // Границы кусков.
@@ -92,7 +93,7 @@ enum Segmenter {
         bounds.append((prev, samples.count))
 
         // Склеиваем слишком короткие куски с соседями.
-        let minLen = Int(minSegmentSeconds * Double(sampleRate))
+        let minLen = PCM.sampleCount(seconds: minSegmentSeconds)
         var merged: [(start: Int, end: Int)] = []
         for b in bounds {
             if let last = merged.last, last.end - last.start < minLen {
@@ -108,21 +109,24 @@ enum Segmenter {
         return Analysis(bounds: merged, threshold: threshold)
     }
 
-    /// Превращает границы в куски для Whisper: длинные режет по 28 с (больше он за раз не берёт),
+    /// Больше этого Whisper за один раз не берёт (у него окно 30 с).
+    static let maxPieceSeconds = 28
+
+    /// Превращает границы в куски для Whisper: длинные режет по 28 с,
     /// совсем тихие (между фразами) выбрасывает, если не попросили оставить.
     static func pieces(_ samples: [Float],
                        bounds: [(start: Int, end: Int)],
                        threshold: Float,
                        keepSilent: Bool) -> [[Float]] {
-        let maxLen = 28 * sampleRate
+        let maxLen = maxPieceSeconds * PCM.sampleRate
         var result: [[Float]] = []
         for (a, b) in bounds {
             var start = a
             while start < b {
                 let end = min(b, start + maxLen)
-                let piece = Array(samples[start..<end])
-                if keepSilent || AudioRecorder.rms(piece) >= threshold * 0.8 {
-                    result.append(piece)
+                let piece = samples[start..<end]
+                if keepSilent || PCM.rms(piece) >= threshold * 0.8 {
+                    result.append(Array(piece))
                 }
                 start = end
             }
@@ -146,9 +150,9 @@ enum Segmenter {
     /// Где резать длинный монолог без нормальных пауз: посередине самой длинной тишины
     /// (хотя бы 100 мс), но не ближе minHead к началу и 1 с к концу. nil — подходящей тишины нет.
     static func longestPauseCut(_ samples: [Float], threshold: Float, minHeadSeconds: Double) -> Int? {
-        let energy = frameEnergy(samples)
-        let first = Int(minHeadSeconds * 50)
-        let last = energy.count - 50
+        let energy = frameEnergies(samples)
+        let first = Int(minHeadSeconds * Double(framesPerSecond))
+        let last = energy.count - framesPerSecond
         guard first < last else { return nil }
         var best: (start: Int, length: Int)? = nil
         var runStart: Int? = nil
@@ -162,12 +166,12 @@ enum Segmenter {
             }
         }
         guard let best else { return nil }
-        return (best.start + best.length / 2) * frame
+        return (best.start + best.length / 2) * frameLength
     }
 
     /// Есть ли в куске речь: хотя бы 100 мс кадров громче порога.
     /// Нужно, чтобы не отправлять в Whisper хвост из одной тишины: на тишине он «сочиняет».
     static func hasSpeech(_ samples: [Float], threshold: Float) -> Bool {
-        frameEnergy(samples).filter { $0 >= threshold }.count >= 5
+        frameEnergies(samples).lazy.filter { $0 >= threshold }.count >= 5
     }
 }

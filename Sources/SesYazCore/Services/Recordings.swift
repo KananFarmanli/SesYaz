@@ -8,17 +8,18 @@ enum Recordings {
 
     static func save(samples: [Float], text: String, details: [String], keep: Int) {
         guard keep > 0 else { return }
+        let date = Date()
         queue.async {
             let fm = FileManager.default
             try? fm.createDirectory(at: Paths.recordings, withIntermediateDirectories: true)
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-            let name = formatter.string(from: Date())
+            let name = formatter.string(from: date)
             let wav = Paths.recordings.appendingPathComponent(name + ".wav")
             let txt = Paths.recordings.appendingPathComponent(name + ".txt")
-            try? AudioRecorder.wavData(samples).write(to: wav)
+            try? PCM.wavData(samples).write(to: wav)
             let body = ([text, ""] + details).joined(separator: "\n") + "\n"
-            try? body.data(using: .utf8)?.write(to: txt)
+            try? Data(body.utf8).write(to: txt)
             prune(keep: keep)
         }
     }
