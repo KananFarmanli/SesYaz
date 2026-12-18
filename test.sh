@@ -8,6 +8,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# Лог тестов — во временную папку, а не в ~/Library/Logs/SesYaz рядом с логом приложения.
+export SESYAZ_LOG_DIR="${SESYAZ_LOG_DIR:-$(mktemp -d -t sesyaz-test-logs)}"
+
 F="$(xcode-select -p)/Library/Developer/Frameworks"
 if [[ ! -d "$F/Testing.framework" ]]; then
     F="/Library/Developer/CommandLineTools/Library/Developer/Frameworks"

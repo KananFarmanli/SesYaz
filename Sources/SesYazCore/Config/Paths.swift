@@ -12,7 +12,11 @@ enum Paths {
 
     static var recordings: URL { appSupport.appendingPathComponent("recordings", isDirectory: true) }
 
+    /// SESYAZ_LOG_DIR задаёт test.sh: тесты не должны писать в настоящий лог приложения.
     static var logs: URL {
+        if let dir = ProcessInfo.processInfo.environment["SESYAZ_LOG_DIR"], !dir.isEmpty {
+            return URL(fileURLWithPath: dir, isDirectory: true)
+        }
         let lib = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
         return lib.appendingPathComponent("Logs/SesYaz", isDirectory: true)
     }
