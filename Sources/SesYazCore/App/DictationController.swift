@@ -93,6 +93,7 @@ final class DictationController {
             overlay.flashWarning("Микрофон не включился")
             return
         }
+        transcriber.warmUp()
         if config.splitByPauses {
             // Куски между паузами распознаются сразу, пока клавиша ещё зажата.
             let recorder = self.recorder

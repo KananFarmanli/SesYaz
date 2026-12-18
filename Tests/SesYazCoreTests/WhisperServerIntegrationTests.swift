@@ -9,7 +9,7 @@ import Testing
 @MainActor struct WhisperServerIntegrationTests {
     let port = 18_178
 
-    private func makeServer() throws -> WhisperServer {
+    private func makeServer(unloadAfterSeconds: Double = 0) throws -> WhisperServer {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sesyaz-it-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let model = dir.appendingPathComponent("ggml-fake.bin")
@@ -18,6 +18,7 @@ import Testing
         cfg.whisperServerPath = ProcessInfo.processInfo.environment["SESYAZ_FAKE_WHISPER"]!
         cfg.whisperModelPath = model.path
         cfg.whisperPort = port
+        cfg.whisperUnloadMinutes = unloadAfterSeconds / 60
         return WhisperServer(config: cfg, logURL: dir.appendingPathComponent("server.log"))
     }
 
@@ -83,6 +84,41 @@ import Testing
         server.stopAndWait(timeout: 2)
         #expect(ourServers().isEmpty)
         #expect(!(await server.client.isHealthy()))
+    }
+
+    /// Долго не диктуют — сервер останавливается сам и не поднимается, пока не понадобится.
+    @Test func idleServerIsUnloadedAndComesBack() async throws {
+        let server = try makeServer(unloadAfterSeconds: 0.5)
+        var unloaded = 0
+        server.onEvent = { if case .unloaded = $0 { unloaded += 1 } }
+        try await server.ensureRunning()
+        #expect(ourServers().count == 1)
+
+        #expect(await waitUntil { self.ourServers().isEmpty })
+        #expect(!server.isReady)
+        #expect(unloaded == 1)
+        // Это не падение: сам он подниматься не должен.
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        #expect(ourServers().isEmpty)
+
+        // Нажали клавишу — модель загружается снова.
+        server.warmUp()
+        #expect(await waitUntil { server.isReady })
+        #expect(ourServers().count == 1)
+        server.stopAndWait(timeout: 2)
+    }
+
+    /// Пока идёт распознавание, модель не выгружается, даже если таймер простоя истёк.
+    @Test func busyServerIsNotUnloaded() async throws {
+        let server = try makeServer(unloadAfterSeconds: 0.3)
+        let pids = try await server.withServer { _ in
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            return self.ourServers()
+        }
+        #expect(pids.count == 1)
+        // Простой отсчитывается от конца распознавания.
+        #expect(ourServers() == pids)
+        #expect(await waitUntil { self.ourServers().isEmpty })
     }
 
     /// Несколько одновременных запросов «нужен сервер» запускают только один процесс.

@@ -15,6 +15,9 @@ struct Config: Codable, Equatable, Sendable {
     var whisperThreads = 6
     /// Запускать whisper-server автоматически вместе с приложением.
     var startWhisperServer = true
+    /// Через сколько минут без диктовки выгружать модель из памяти (~3.5 ГБ у large-v3).
+    /// Следующее нажатие клавиши загрузит её снова — пока вы говорите. 0 — держать всегда.
+    var whisperUnloadMinutes = 10.0
     /// Включённые языки: "az", "ru", "en" в любом сочетании. Они же — кнопки переключателя на панели.
     var enabledLanguages = SpeechLanguage.allCases
     /// На каком языке диктовать: "az", "ru", "en" — только на нём; "auto" — язык определяется сам
@@ -89,6 +92,7 @@ struct Config: Codable, Equatable, Sendable {
         whisperPort = v(.whisperPort, d.whisperPort)
         whisperThreads = v(.whisperThreads, d.whisperThreads)
         startWhisperServer = v(.startWhisperServer, d.startWhisperServer)
+        whisperUnloadMinutes = v(.whisperUnloadMinutes, d.whisperUnloadMinutes)
         // Языки — списком строк: незнакомый код не должен сбрасывать весь список.
         enabledLanguages = SpeechLanguage.normalized(v(.enabledLanguages, d.enabledLanguages.map(\.rawValue)))
         dictationLanguage = v(.dictationLanguage, d.dictationLanguage)
@@ -151,6 +155,7 @@ struct Config: Codable, Equatable, Sendable {
         fix("whisperPort", &whisperPort, (1...65_535).contains(whisperPort) ? whisperPort : d.whisperPort)
         fix("whisperThreads", &whisperThreads,
             clamp(whisperThreads, 1, max(1, ProcessInfo.processInfo.activeProcessorCount)))
+        fix("whisperUnloadMinutes", &whisperUnloadMinutes, clamp(whisperUnloadMinutes, 0, 24 * 60))
         fix("minPauseMs", &minPauseMs, clamp(minPauseMs, 100, 5_000))
         fix("minSegmentSeconds", &minSegmentSeconds, clamp(minSegmentSeconds, 0.5, 25))
         fix("minRecordingSeconds", &minRecordingSeconds, clamp(minRecordingSeconds, 0, 5))

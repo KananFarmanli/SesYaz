@@ -116,6 +116,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             modelOptions.insert((currentModel, (currentModel as NSString).lastPathComponent + " (нет файла)"), at: 0)
         }
         submenu(menu, "Модель распознавания", modelOptions, selected: currentModel, #selector(setWhisperModel(_:)))
+        if cfg.startWhisperServer { addUnloadMenu(menu, cfg) }
 
         // Модель для промптов: всё, что скачано в Ollama.
         var llmOptions = (ollamaModels ?? []).map { ($0, $0) }
@@ -185,6 +186,30 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         item.submenu = langs
+        menu.addItem(item)
+    }
+
+    /// Через сколько минут без диктовки освобождать память, занятую моделью распознавания.
+    private func addUnloadMenu(_ menu: NSMenu, _ cfg: Config) {
+        func label(_ minutes: Double) -> String {
+            switch minutes {
+            case 0: return "никогда"
+            case 60...: return "через \((minutes / 60).formatted()) ч"
+            default: return "через \(minutes.formatted()) мин"
+            }
+        }
+        var choices: [Double] = [5, 10, 30, 60, 0]
+        if !choices.contains(cfg.whisperUnloadMinutes) { choices.insert(cfg.whisperUnloadMinutes, at: 0) }
+        let sub = NSMenu()
+        info(sub, "Модель занимает ~3.5 ГБ, пока загружена")
+        for minutes in choices {
+            let title = minutes == 0 ? "Никогда (держать в памяти)" : "\(label(minutes).capitalizedFirst) без диктовки"
+            let item = action(sub, title, #selector(setUnloadMinutes(_:)))
+            item.representedObject = minutes
+            item.state = minutes == cfg.whisperUnloadMinutes ? .on : .off
+        }
+        let item = NSMenuItem(title: "Выгружать модель из памяти: \(label(cfg.whisperUnloadMinutes))", action: nil, keyEquivalent: "")
+        item.submenu = sub
         menu.addItem(item)
     }
 
@@ -288,6 +313,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         store.update { $0.whisperModelPath = path } // сервер перезапустится сам (AppDelegate.apply)
     }
 
+    @objc private func setUnloadMinutes(_ sender: NSMenuItem) {
+        guard let minutes = sender.representedObject as? Double else { return }
+        store.update { $0.whisperUnloadMinutes = minutes }
+    }
+
     @objc private func setOllamaModel(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String else { return }
         store.update { $0.ollamaModel = name }
@@ -375,4 +405,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func openInputMonitoring() { Permissions.openInputMonitoringSettings() }
     @objc private func openAccessibility() { Permissions.openAccessibilitySettings() }
     @objc private func openKeyboardSettings() { Permissions.openKeyboardSettings() }
+}
+
+private extension String {
+    /// «через 10 мин» → «Через 10 мин».
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

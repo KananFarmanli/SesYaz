@@ -27,6 +27,9 @@ final class WhisperTranscriber: PieceTranscriber {
 
     var isServerReady: Bool { server.isReady }
 
+    /// Нажали клавишу: модель, выгруженная после простоя, начинает загружаться сразу.
+    func warmUp() { server.warmUp() }
+
     private var languages: [String] { config.activeLanguages.map(\.rawValue) }
 
     /// Вся запись целиком (без распознавания во время записи или при повторе).
@@ -34,7 +37,10 @@ final class WhisperTranscriber: PieceTranscriber {
     /// - Несколько: Whisper сам определяет язык, но только из включённых;
     ///   при splitByPauses запись режется по паузам, и язык определяется у каждого куска.
     func transcribe(samples: [Float]) async throws -> String {
-        try await server.ensureRunning()
+        try await server.withServer { client in try await transcribe(samples, client: client) }
+    }
+
+    private func transcribe(_ samples: [Float], client: WhisperClient) async throws -> String {
         let chunks: [[Float]]
         if languages.count > 1 && config.splitByPauses {
             chunks = Segmenter.split(samples,
@@ -47,7 +53,7 @@ final class WhisperTranscriber: PieceTranscriber {
 
         var transcript = TranscriptAccumulator()
         for (index, chunk) in chunks.enumerated() {
-            let piece = try await transcribeChunk(chunk, context: transcript.context)
+            let piece = try await transcribeChunk(chunk, client: client, context: transcript.context)
             Log.write("Кусок \(index + 1)/\(chunks.count) (\(String(format: "%.1f", PCM.seconds(chunk.count))) с, \(piece.language)): \(piece.text)")
             transcript.add(piece.text)
         }
@@ -56,12 +62,10 @@ final class WhisperTranscriber: PieceTranscriber {
 
     /// Один кусок, уже вырезанный по паузам (так работает распознавание во время записи).
     func transcribePiece(_ samples: [Float], context: String) async throws -> TranscribedPiece {
-        try await server.ensureRunning()
-        return try await transcribeChunk(samples, context: context)
+        try await server.withServer { client in try await transcribeChunk(samples, client: client, context: context) }
     }
 
-    private func transcribeChunk(_ samples: [Float], context: String) async throws -> TranscribedPiece {
-        let client = server.client
+    private func transcribeChunk(_ samples: [Float], client: WhisperClient, context: String) async throws -> TranscribedPiece {
         let languages = self.languages
         let wav = PCM.wavData(samples)
         let prompt = WhisperPrompt.build(base: config.whisperPrompt, vocabulary: config.vocabulary, context: context)

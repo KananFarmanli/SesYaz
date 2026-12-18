@@ -1,7 +1,9 @@
 import Foundation
 
 /// Локальный whisper-server: запуск, ожидание загрузки модели, перезапуск после падения, остановка.
-/// Сервер держит модель в памяти, поэтому каждая фраза распознаётся быстро.
+/// Сервер держит модель в памяти (~3.5 ГБ), поэтому каждая фраза распознаётся быстро.
+/// Если долго не диктуют (whisperUnloadMinutes), сервер останавливается и память освобождается;
+/// при следующем нажатии клавиши модель загружается снова, пока человек говорит.
 @MainActor
 final class WhisperServer {
     enum Event {
@@ -9,9 +11,15 @@ final class WhisperServer {
         case loading
         case ready
         case failed(String)
+        /// Модель выгружена: давно не диктовали.
+        case unloaded
     }
 
-    var config: Config
+    var config: Config {
+        didSet {
+            if config.whisperUnloadMinutes != oldValue.whisperUnloadMinutes { scheduleIdleUnload() }
+        }
+    }
     /// Что происходит с сервером — для строки состояния в меню.
     var onEvent: ((Event) -> Void)?
 
@@ -22,6 +30,10 @@ final class WhisperServer {
     private var crashes: [Date] = []
     private(set) var isReady = false
     private let logURL: URL
+    /// Выгрузит модель, если до него не дойдёт следующее обращение к серверу.
+    private var idleUnload: Task<Void, Never>?
+    /// Сколько распознаваний идёт прямо сейчас: посреди них модель не выгружаем.
+    private var busy = 0
 
     init(config: Config, logURL: URL = Paths.logs.appendingPathComponent("whisper-server.log")) {
         self.config = config
@@ -34,6 +46,10 @@ final class WhisperServer {
 
     /// Убеждается, что сервер отвечает; если нет — запускает его и ждёт загрузки модели.
     func ensureRunning() async throws {
+        // Сразу, до первого await: иначе таймер простоя может выгрузить модель, пока мы проверяем сервер.
+        scheduleIdleUnload()
+        // И ещё раз в конце: пока шла загрузка, таймер не выгружает, так что простой считаем от готовности.
+        defer { scheduleIdleUnload() }
         if let starting {
             return try await starting.value
         }
@@ -41,6 +57,25 @@ final class WhisperServer {
         starting = task
         defer { if starting == task { starting = nil } }
         try await task.value
+    }
+
+    /// Нажали клавишу записи: если модель выгружена, начинаем загружать её, пока человек говорит.
+    /// Ошибку здесь не показываем — её покажет само распознавание, когда дойдёт до сервера.
+    func warmUp() {
+        scheduleIdleUnload()
+        guard !isReady, starting == nil else { return }
+        Task { try? await self.ensureRunning() }
+    }
+
+    /// Работа с сервером: запускает его при необходимости и не даёт выгрузить модель, пока work не закончится.
+    func withServer<T>(_ work: (WhisperClient) async throws -> T) async throws -> T {
+        try await ensureRunning()
+        busy += 1
+        defer {
+            busy -= 1
+            scheduleIdleUnload() // простой считается от конца распознавания
+        }
+        return try await work(client)
     }
 
     /// Перед первым запуском: гасим whisper-server, оставшиеся от прошлых запусков приложения.
@@ -73,10 +108,12 @@ final class WhisperServer {
             try launch()
         }
         onEvent?(.loading)
+        let loadStarted = Date()
         // Первая загрузка большой модели может занять до минуты.
         for _ in 0..<180 {
             if await client.isHealthy() {
                 isReady = true
+                Log.write(String(format: "Модель распознавания загружена за %.1f с", Date().timeIntervalSince(loadStarted)))
                 onEvent?(.ready)
                 return
             }
@@ -157,10 +194,36 @@ final class WhisperServer {
         }
     }
 
+    // MARK: - Простой
+
+    /// Заводит таймер простоя заново: модель выгрузится через whisperUnloadMinutes после этого момента.
+    private func scheduleIdleUnload() {
+        idleUnload?.cancel()
+        idleUnload = nil
+        let minutes = config.whisperUnloadMinutes
+        guard minutes > 0, config.startWhisperServer else { return }
+        idleUnload = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(minutes * 60 * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.unloadIfIdle()
+        }
+    }
+
+    private func unloadIfIdle() {
+        // Идёт распознавание или загрузка — таймер заведётся снова, когда они закончатся.
+        guard busy == 0, starting == nil, process != nil else { return }
+        let minutes = config.whisperUnloadMinutes
+        Log.write("Выгружаю модель распознавания: \(minutes.formatted()) мин без диктовки")
+        stop()
+        onEvent?(.unloaded)
+    }
+
     // MARK: - Остановка
 
     /// Останавливает свой сервер, не дожидаясь выхода.
     func stop() {
+        idleUnload?.cancel()
+        idleUnload = nil
         starting?.cancel()
         starting = nil
         isReady = false

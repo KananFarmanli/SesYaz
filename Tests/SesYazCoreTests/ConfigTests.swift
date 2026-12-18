@@ -39,6 +39,7 @@ import Testing
         c.whisperPort = 9001
         c.whisperThreads = 2
         c.startWhisperServer = false
+        c.whisperUnloadMinutes = 30
         c.enabledLanguages = [.az, .ru]
         c.dictationLanguage = .only(.az)
         c.splitByPauses = false
@@ -110,12 +111,14 @@ import Testing
         c.whisperPort = -1
         c.whisperThreads = 0
         c.ollamaURL = "not a url"
+        c.whisperUnloadMinutes = -5
         let fixed = c.validate()
         #expect(c.whisperHost == "127.0.0.1")
         #expect(c.whisperPort == 8178)
         #expect(c.whisperThreads == 1)
         #expect(c.ollamaURL == Config().ollamaURL)
-        #expect(Set(fixed) == ["whisperHost", "whisperPort", "whisperThreads", "ollamaURL"])
+        #expect(c.whisperUnloadMinutes == 0) // отрицательное — «никогда не выгружать»
+        #expect(Set(fixed) == ["whisperHost", "whisperPort", "whisperThreads", "ollamaURL", "whisperUnloadMinutes"])
         var defaults = Config()
         #expect(defaults.validate().isEmpty) // значения по умолчанию верны
     }

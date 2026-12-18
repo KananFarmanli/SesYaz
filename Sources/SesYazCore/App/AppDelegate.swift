@@ -153,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .loading: status.set("Загружаю модель распознавания…")
         case .ready: status.set("Готово")
         case .failed(let message): status.report(message)
+        case .unloaded: status.set("Модель выгружена из памяти, загрузится при записи")
         }
     }
 
