@@ -146,6 +146,23 @@ import Testing
         #expect(LanguagePolicy.mostLikely(["az": 0.1, "ru": 0.3, "en": 0.6], among: ["az", "ru"]) == "ru")
     }
 
+    @Test func doubleTapCyclesEnabledLanguages() {
+        let azRu: [SpeechLanguage] = [.az, .ru]
+        #expect(DictationLanguage.only(.az).next(among: azRu) == .only(.ru))
+        #expect(DictationLanguage.only(.ru).next(among: azRu) == .only(.az))
+        #expect(DictationLanguage.auto.next(among: azRu) == .only(.az)) // из «авто» — к первому
+        #expect(DictationLanguage.only(.ru).next(among: [.az, .ru, .en]) == .only(.en))
+        #expect(DictationLanguage.only(.en).next(among: azRu) == .only(.az)) // выбранный выключен
+        #expect(DictationLanguage.only(.ru).next(among: [.ru]) == .only(.ru))
+    }
+
+    @Test func dictationLanguageLabels() {
+        #expect(DictationLanguage.only(.az).label == "AZ")
+        #expect(DictationLanguage.auto.label == "АВТО")
+        #expect(DictationLanguage(rawValue: "EN") == .only(.en))
+        #expect(DictationLanguage(rawValue: "xx") == nil)
+    }
+
     @Test func languageListFromConfig() {
         #expect(SpeechLanguage.normalized(["RU", "xx", "az", "ru"]) == [.az, .ru])
         #expect(SpeechLanguage.normalized([String]()) == SpeechLanguage.allCases)

@@ -8,6 +8,8 @@ import SwiftUI
 /// - готово: на миг галочка, и снова маленькая капсула.
 /// Поверх всех окон и на всех рабочих столах, но не забирает фокус и пропускает клики:
 /// текст вставляется туда же, где стоял курсор.
+/// В покое капсула показывает язык диктовки; наведёшь мышь — раскрывается в кнопки языков.
+/// Клики панель принимает только пока мышь над кнопками, и даже тогда фокус остаётся в вашем окне.
 @MainActor
 final class OverlayController {
     var position: OverlayPosition = .bottom {
@@ -18,6 +20,11 @@ final class OverlayController {
     }
     /// Откуда брать громкость микрофона (RMS).
     var levelProvider: (() -> Float)?
+    /// Выбрали язык кнопкой на панели.
+    var onSelectLanguage: ((DictationLanguage) -> Void)? {
+        get { model.onSelectLanguage }
+        set { model.onSelectLanguage = newValue }
+    }
 
     private let model = OverlayModel()
     private let meter = LevelMeter()
@@ -26,6 +33,10 @@ final class OverlayController {
     private var resetTask: Task<Void, Never>?
     private var hideTask: Task<Void, Never>?
     private var screenObserver: NSObjectProtocol?
+    private var mouseMonitor: Any?
+    private var hoverWatch: Task<Void, Never>?
+    private var languageFlash: Task<Void, Never>?
+    private var hovering = false
     /// Уровень шума в комнате (дБ): полоски показывают голос относительно него.
     private var noiseFloorDb: Double = -58
 
@@ -38,7 +49,87 @@ final class OverlayController {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.relayout(force: true) }
         }
+        // Движение мыши над чужими окнами: так замечаем, что мышь подошла к капсуле
+        // (сама панель клики пропускает и событий мыши не получает).
+        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
+            MainActor.assumeIsolated { self?.mouseMoved() }
+        }
         relayout(force: true)
+    }
+
+    // MARK: - Язык
+
+    func setLanguages(_ languages: [SpeechLanguage], selected: DictationLanguage) {
+        model.languages = languages
+        model.language = selected
+    }
+
+    /// Язык переключили двойным нажатием клавиши: на миг показываем кнопки с новым выбором.
+    func flashLanguages() {
+        guard position != .off else { return }
+        guard model.phase == .idle else {
+            flashNotice("Язык: \(model.language.label)")
+            return
+        }
+        model.showsLanguages = true
+        present(moveToMouseScreen: false)
+        languageFlash?.cancel()
+        languageFlash = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard let self, !Task.isCancelled, !self.hovering else { return }
+            self.model.showsLanguages = false
+            if self.model.phase == .idle { self.settleIdle() }
+        }
+    }
+
+    private var canHover: Bool {
+        guard let panel, panel.isVisible, panel.alphaValue > 0.5 else { return false }
+        return model.phase == .idle && position != .off && !model.choices.isEmpty
+    }
+
+    /// Где на экране кнопки языков — с запасом, чтобы легко попасть мышью.
+    private var pickerRect: NSRect? {
+        guard let frame = panel?.frame else { return nil }
+        let size = LanguagePickerMetrics.size(model.choices)
+        let inset = LanguagePickerMetrics.edgeInset
+        let y: CGFloat
+        switch model.anchor {
+        case .bottom: y = frame.minY + inset
+        case .top: y = frame.maxY - inset - size.height
+        case .center: y = frame.midY - size.height / 2
+        }
+        return NSRect(x: frame.midX - size.width / 2, y: y, width: size.width, height: size.height)
+            .insetBy(dx: -6, dy: -6)
+    }
+
+    private func mouseMoved() {
+        guard !hovering, canHover, let rect = pickerRect, rect.contains(NSEvent.mouseLocation) else { return }
+        setHovering(true)
+    }
+
+    private func setHovering(_ on: Bool) {
+        hovering = on
+        panel?.ignoresMouseEvents = !on
+        model.showsLanguages = on
+        hoverWatch?.cancel()
+        hoverWatch = nil
+        guard on else {
+            if model.phase == .idle { settleIdle() }
+            return
+        }
+        languageFlash?.cancel()
+        // Пока мышь над кнопками, проверяем раз в 0.1 с, не ушла ли она: панель не становится
+        // активной, и события движения мыши над ней приходят ненадёжно.
+        hoverWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                guard let self, !Task.isCancelled else { return }
+                if !self.canHover || !(self.pickerRect?.contains(NSEvent.mouseLocation) ?? false) {
+                    self.setHovering(false)
+                    return
+                }
+            }
+        }
     }
 
     // MARK: - Состояния
@@ -230,12 +321,17 @@ final class OverlayController {
         panel.isReleasedWhenClosed = false
         panel.animationBehavior = .none
 
-        let host = NSHostingView(rootView: OverlayView(model: model, meter: meter))
+        let host = FirstClickHostingView(rootView: OverlayView(model: model, meter: meter))
         host.frame = NSRect(origin: .zero, size: Self.panelSize)
         host.autoresizingMask = [.width, .height]
         panel.contentView = host
         return panel
     }
+}
+
+/// Кнопки на панели срабатывают с первого клика, хотя панель никогда не становится активной.
+private final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 /// Панель, которая никогда не становится активной: фокус остаётся в вашем окне.

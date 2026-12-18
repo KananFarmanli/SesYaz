@@ -27,10 +27,10 @@ final class WhisperTranscriber: PieceTranscriber {
 
     var isServerReady: Bool { server.isReady }
 
-    private var languages: [String] { config.enabledLanguages.map(\.rawValue) }
+    private var languages: [String] { config.activeLanguages.map(\.rawValue) }
 
     /// Вся запись целиком (без распознавания во время записи или при повторе).
-    /// - Один включённый язык: распознаём только на нём.
+    /// - Выбран один язык (или включён только один): распознаём только на нём.
     /// - Несколько: Whisper сам определяет язык, но только из включённых;
     ///   при splitByPauses запись режется по паузам, и язык определяется у каждого куска.
     func transcribe(samples: [Float]) async throws -> String {

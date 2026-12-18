@@ -72,7 +72,7 @@ final class HotkeyMonitor {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             action = machine.resync(flags: Self.currentFlags())
         case .flagsChanged:
-            action = machine.flagsChanged(keyCode: keyCode, flags: flags)
+            action = machine.flagsChanged(keyCode: keyCode, flags: flags, now: ProcessInfo.processInfo.systemUptime)
         case .keyDown:
             action = machine.keyDown(flags: flags)
         default:

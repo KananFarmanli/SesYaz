@@ -59,6 +59,7 @@ final class DictationController {
         case .modeChange(let structured): modeChanged(structured: structured)
         case .stop(let structured): finishRecording(structured: structured)
         case .cancel: cancelRecording()
+        case .switchLanguage: break // язык переключает AppDelegate: это настройка, а не запись
         }
     }
 

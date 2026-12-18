@@ -15,9 +15,11 @@ struct Config: Codable, Equatable, Sendable {
     var whisperThreads = 6
     /// Запускать whisper-server автоматически вместе с приложением.
     var startWhisperServer = true
-    /// Включённые языки: "az", "ru", "en" в любом сочетании.
-    /// Один язык — распознаём только его. Несколько — язык определяется сам, но только из этих.
+    /// Включённые языки: "az", "ru", "en" в любом сочетании. Они же — кнопки переключателя на панели.
     var enabledLanguages = SpeechLanguage.allCases
+    /// На каком языке диктовать: "az", "ru", "en" — только на нём; "auto" — язык определяется сам
+    /// среди enabledLanguages.
+    var dictationLanguage = DictationLanguage.auto
     /// Резать запись по паузам: куски распознаются ещё во время записи,
     /// а при нескольких языках у каждого куска язык определяется отдельно.
     var splitByPauses = true
@@ -89,6 +91,7 @@ struct Config: Codable, Equatable, Sendable {
         startWhisperServer = v(.startWhisperServer, d.startWhisperServer)
         // Языки — списком строк: незнакомый код не должен сбрасывать весь список.
         enabledLanguages = SpeechLanguage.normalized(v(.enabledLanguages, d.enabledLanguages.map(\.rawValue)))
+        dictationLanguage = v(.dictationLanguage, d.dictationLanguage)
         splitByPauses = v(.splitByPauses, d.splitByPauses)
         minPauseMs = v(.minPauseMs, d.minPauseMs)
         minSegmentSeconds = v(.minSegmentSeconds, d.minSegmentSeconds)
@@ -160,10 +163,26 @@ struct Config: Codable, Equatable, Sendable {
         fix("ollamaModel", &ollamaModel, model.isEmpty ? d.ollamaModel : model)
         let keep = ollamaKeepAlive.trimmingCharacters(in: .whitespacesAndNewlines)
         fix("ollamaKeepAlive", &ollamaKeepAlive, keep.isEmpty ? d.ollamaKeepAlive : keep)
+        // Выбран язык, которого нет среди включённых (выключили в меню, поправили файл руками).
+        if case .only(let language) = dictationLanguage, !enabledLanguages.contains(language) {
+            fix("dictationLanguage", &dictationLanguage, .auto)
+        }
         return fixed
     }
 
     // MARK: - Производные значения
+
+    /// Языки, на которых сейчас распознавать: выбранный или все включённые («авто»).
+    var activeLanguages: [SpeechLanguage] {
+        if case .only(let language) = dictationLanguage { return [language] }
+        return enabledLanguages
+    }
+
+    /// Что сейчас выбрано по сути: «авто» с одним включённым языком — это он и есть.
+    var effectiveDictationLanguage: DictationLanguage {
+        if case .auto = dictationLanguage, enabledLanguages.count == 1 { return .only(enabledLanguages[0]) }
+        return dictationLanguage
+    }
 
     /// Адрес whisper-server. Не падает на любом хосте: IPv6 берётся в скобки, мусор → 127.0.0.1.
     var whisperBaseURL: URL {

@@ -91,6 +91,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         info(menu, "Держите \(cfg.triggerKey.title): текст как есть")
         info(menu, "\(cfg.triggerKey.title) + \(cfg.structureModifier.title): готовый промпт")
+        if cfg.enabledLanguages.count > 1 {
+            info(menu, "Дважды \(cfg.triggerKey.title): сменить язык")
+        }
         if ollamaChecked && ollamaModels == nil {
             info(menu, "⚠︎ Ollama не отвечает — промпты не получатся")
         } else if let models = ollamaModels, !models.contains(cfg.ollamaModel) {
@@ -98,13 +101,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
+        addLanguagesMenu(menu, cfg)
         submenu(menu, "Клавиша записи",
                 TriggerKey.allCases.map { ($0.rawValue, $0.title) },
                 selected: cfg.triggerKey.rawValue, #selector(setTrigger(_:)))
         submenu(menu, "Вторая клавиша (промпт)",
                 StructureModifier.allCases.map { ($0.rawValue, $0.title) },
                 selected: cfg.structureModifier.rawValue, #selector(setModifier(_:)))
-        addLanguagesMenu(menu, cfg)
 
         // Модель распознавания: все ggml-*.bin из папки моделей.
         let currentModel = Paths.expand(cfg.whisperModelPath)
@@ -143,18 +146,43 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private static let defaultKeptRecordings = 20
 
+    /// «Язык: Русский» — на каком языке диктовать, и вложенное меню «Языки на выбор».
     private func addLanguagesMenu(_ menu: NSMenu, _ cfg: Config) {
-        // Языки речи: любое сочетание az / ru / en.
+        let current = cfg.effectiveDictationLanguage
+        let codes = cfg.enabledLanguages.map(\.rawValue).joined(separator: " + ")
         let langs = NSMenu()
+        for lang in cfg.enabledLanguages {
+            let item = action(langs, lang.title, #selector(setDictationLanguage(_:)))
+            item.representedObject = DictationLanguage.only(lang).rawValue
+            item.state = current == .only(lang) ? .on : .off
+        }
+        if cfg.enabledLanguages.count > 1 {
+            let item = action(langs, "Определять сам (\(codes))", #selector(setDictationLanguage(_:)))
+            item.representedObject = DictationLanguage.auto.rawValue
+            item.state = current == .auto ? .on : .off
+            info(langs, "Сменить: кнопки на панели или дважды \(cfg.triggerKey.title)")
+        }
+        langs.addItem(.separator())
+
+        // Какие языки вообще предлагать: кнопки на панели и выбор для «определять сам».
+        let available = NSMenu()
         for lang in SpeechLanguage.allCases {
-            let item = action(langs, lang.title, #selector(toggleLanguage(_:)))
+            let item = action(available, lang.title, #selector(toggleLanguage(_:)))
             item.representedObject = lang.rawValue
             item.state = cfg.enabledLanguages.contains(lang) ? .on : .off
         }
-        langs.addItem(.separator())
-        action(langs, "Смешанная речь: язык по каждому куску между паузами", #selector(toggleSplit))
+        available.addItem(.separator())
+        action(available, "Смешанная речь: язык по каждому куску между паузами", #selector(toggleSplit))
             .state = cfg.splitByPauses ? .on : .off
-        let title = "Языки речи: " + cfg.enabledLanguages.map(\.rawValue).joined(separator: " + ")
+        let availableItem = NSMenuItem(title: "Языки на выбор: \(codes)", action: nil, keyEquivalent: "")
+        availableItem.submenu = available
+        langs.addItem(availableItem)
+
+        let title: String
+        switch current {
+        case .auto: title = "Язык: определять сам (\(codes))"
+        case .only(let lang): title = "Язык: \(lang.title)"
+        }
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         item.submenu = langs
         menu.addItem(item)
@@ -244,6 +272,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             set.insert(lang)
         }
         store.update { $0.enabledLanguages = SpeechLanguage.allCases.filter(set.contains) }
+    }
+
+    @objc private func setDictationLanguage(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let choice = DictationLanguage(rawValue: raw) else { return }
+        store.update { $0.dictationLanguage = choice }
     }
 
     @objc private func toggleSplit() {

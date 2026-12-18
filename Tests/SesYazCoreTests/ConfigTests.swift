@@ -39,7 +39,8 @@ import Testing
         c.whisperPort = 9001
         c.whisperThreads = 2
         c.startWhisperServer = false
-        c.enabledLanguages = [.az]
+        c.enabledLanguages = [.az, .ru]
+        c.dictationLanguage = .only(.az)
         c.splitByPauses = false
         c.minPauseMs = 700
         c.minSegmentSeconds = 4
@@ -63,6 +64,35 @@ import Testing
         c.keepRecordings = 5
         let back = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(c))
         #expect(back == c)
+    }
+
+    @Test func dictationLanguageFromFile() throws {
+        #expect(try decode(#"{"dictationLanguage": "RU"}"#).config.dictationLanguage == .only(.ru))
+        #expect(try decode(#"{"dictationLanguage": "auto"}"#).config.dictationLanguage == .auto)
+        let (bad, issues) = try decode(#"{"dictationLanguage": "de"}"#)
+        #expect(bad.dictationLanguage == .auto)
+        #expect(issues == ["dictationLanguage"])
+    }
+
+    /// Выбранный язык выключили в «Языках на выбор» — диктовка переходит на «определять сам».
+    @Test func selectedLanguageMustBeEnabled() {
+        var c = Config()
+        c.enabledLanguages = [.az, .ru]
+        c.dictationLanguage = .only(.en)
+        #expect(c.validate() == ["dictationLanguage"])
+        #expect(c.dictationLanguage == .auto)
+    }
+
+    @Test func activeLanguages() {
+        var c = Config()
+        c.enabledLanguages = [.az, .ru]
+        #expect(c.activeLanguages == [.az, .ru])
+        #expect(c.effectiveDictationLanguage == .auto)
+        c.dictationLanguage = .only(.ru)
+        #expect(c.activeLanguages == [.ru]) // только русский: без определения языка
+        c.enabledLanguages = [.az]
+        c.dictationLanguage = .auto
+        #expect(c.effectiveDictationLanguage == .only(.az))
     }
 
     @Test func oldDefaultsAreMigratedOnlyOnce() throws {

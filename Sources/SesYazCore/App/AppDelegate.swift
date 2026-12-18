@@ -39,7 +39,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dictation.onPhaseChange = { [weak self] in self?.statusBar.refresh() }
         server.onEvent = { [weak self] event in self?.serverEvent(event) }
         store.onChange = { [weak self] old, new in self?.apply(old: old, new: new) }
-        hotkeys.onAction = { [weak self] action in self?.dictation.handle(action) }
+        hotkeys.onAction = { [weak self] action in
+            guard let self else { return }
+            if action == .switchLanguage {
+                self.switchLanguage()
+            } else {
+                self.dictation.handle(action)
+            }
+        }
+        overlay.onSelectLanguage = { [weak self] choice in self?.selectLanguage(choice) }
         let recorder = self.recorder
         overlay.levelProvider = { recorder.level }
 
@@ -76,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeys.modifier = cfg.structureModifier
         overlay.position = cfg.overlayPosition
         overlay.alwaysVisible = cfg.overlayAlwaysVisible
+        overlay.setLanguages(cfg.enabledLanguages, selected: cfg.effectiveDictationLanguage)
     }
 
     private func apply(old: Config, new: Config) {
@@ -93,6 +102,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             status.set("Настройки перечитаны")
         }
+    }
+
+    // MARK: - Язык диктовки
+
+    /// Двойное нажатие клавиши записи: следующий из включённых языков.
+    private func switchLanguage() {
+        let cfg = store.config
+        selectLanguage(cfg.effectiveDictationLanguage.next(among: cfg.enabledLanguages))
+        status.sound("Bottle")
+        overlay.flashLanguages()
+    }
+
+    private func selectLanguage(_ choice: DictationLanguage) {
+        guard choice != store.config.dictationLanguage else { return }
+        store.update { $0.dictationLanguage = choice }
+        Log.write("Язык диктовки: \(choice.rawValue)")
     }
 
     // MARK: - Распознавание
