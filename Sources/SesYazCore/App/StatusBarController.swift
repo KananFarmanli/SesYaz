@@ -122,6 +122,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         var llmOptions = (ollamaModels ?? []).map { ($0, $0) }
         if !(ollamaModels ?? []).contains(cfg.ollamaModel) { llmOptions.insert((cfg.ollamaModel, cfg.ollamaModel), at: 0) }
         submenu(menu, "Модель для промптов", llmOptions, selected: cfg.ollamaModel, #selector(setOllamaModel(_:)))
+        addKeepAliveMenu(menu, cfg)
         refreshOllamaModels()
 
         submenu(menu, "Язык промпта",
@@ -211,6 +212,18 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         let item = NSMenuItem(title: "Выгружать модель из памяти: \(label(cfg.whisperUnloadMinutes))", action: nil, keyEquivalent: "")
         item.submenu = sub
         menu.addItem(item)
+    }
+
+    /// Сколько Ollama держит модель промптов (~5 ГБ) после промпта.
+    private func addKeepAliveMenu(_ menu: NSMenu, _ cfg: Config) {
+        var options = [("0", "Сразу после промпта"), ("1m", "Через 1 мин"),
+                       ("10m", "Через 10 мин"), ("30m", "Через 30 мин")]
+        if !options.contains(where: { $0.0 == cfg.ollamaKeepAlive }) {
+            options.insert((cfg.ollamaKeepAlive, cfg.ollamaKeepAlive), at: 0)
+        }
+        let current = options.first { $0.0 == cfg.ollamaKeepAlive }?.1.lowercased() ?? cfg.ollamaKeepAlive
+        submenu(menu, "Выгружать модель промптов: \(current)", options,
+                selected: cfg.ollamaKeepAlive, #selector(setOllamaKeepAlive(_:)))
     }
 
     private func addOverlayMenu(_ menu: NSMenu, _ cfg: Config) {
@@ -316,6 +329,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func setUnloadMinutes(_ sender: NSMenuItem) {
         guard let minutes = sender.representedObject as? Double else { return }
         store.update { $0.whisperUnloadMinutes = minutes }
+    }
+
+    @objc private func setOllamaKeepAlive(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? String else { return }
+        store.update { $0.ollamaKeepAlive = value }
     }
 
     @objc private func setOllamaModel(_ sender: NSMenuItem) {

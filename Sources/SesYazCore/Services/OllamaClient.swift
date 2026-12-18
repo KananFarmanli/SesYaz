@@ -28,7 +28,9 @@ final class OllamaClient {
         let body: [String: Any] = [
             "model": config.ollamaModel,
             "stream": false,
-            "keep_alive": config.ollamaKeepAlive,
+            // Модель должна дожить до конца записи, даже если ollamaKeepAlive короче (1m, 0):
+            // запись бывает до maxRecordingSeconds. Свой срок ставит уже сам промпт.
+            "keep_alive": "\(Int(config.maxRecordingSeconds) + 60)s",
             "options": ["num_predict": 1, "temperature": 0.2],
             "messages": [
                 ["role": "system", "content": systemPrompt],
