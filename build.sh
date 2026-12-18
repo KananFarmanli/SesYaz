@@ -21,14 +21,29 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 
 IDENTITY="${SIGN_IDENTITY:--}"
 KEYCHAIN_ARGS=()
+SEARCH_LIST=()
 LOCAL_KC="$HOME/Library/Keychains/sesyaz-signing.keychain-db"
+restore_search_list() {
+    [[ ${#SEARCH_LIST[@]} -gt 0 ]] && security list-keychains -d user -s "${SEARCH_LIST[@]}"
+    SEARCH_LIST=()
+}
 if [[ -z "${SIGN_IDENTITY:-}" && -f "$LOCAL_KC" ]]; then
     security unlock-keychain -p sesyaz "$LOCAL_KC"
     IDENTITY="SesYaz Local"
     KEYCHAIN_ARGS=(--keychain "$LOCAL_KC")
+    # codesign находит сертификат только в связках из списка поиска, даже с --keychain.
+    # Добавляем нашу связку на время подписи, потом возвращаем список как был.
+    while IFS= read -r line; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line#\"}"; line="${line%\"}"
+        [[ -n "$line" ]] && SEARCH_LIST+=("$line")
+    done < <(security list-keychains -d user)
+    trap restore_search_list EXIT
+    security list-keychains -d user -s ${SEARCH_LIST[@]+"${SEARCH_LIST[@]}"} "$LOCAL_KC"
 fi
 echo "==> Подпись (${IDENTITY})"
 codesign --force --sign "$IDENTITY" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} "$APP"
+restore_search_list
 
 if [[ "${1:-}" == "install" ]]; then
     echo "==> Копирую в /Applications"
