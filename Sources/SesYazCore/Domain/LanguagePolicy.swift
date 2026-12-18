@@ -26,14 +26,28 @@ enum LanguagePolicy {
         return codesByName[name] ?? name
     }
 
-    /// Whisper назвал язык не из включённых: на каком распознать кусок заново, не спрашивая
-    /// у сервера вероятности (это ещё ~2 с). Сначала — знакомая путаница (турецкий → азербайджанский),
-    /// потом — язык предыдущего куска: на коротких кусках Whisper часто «слышит» английский,
-    /// а на деле человек продолжает говорить на том же языке. nil — угадать не из чего.
-    static func fallback(detected: String, enabled: [String], previous: String?) -> String? {
-        if let guess = lookalikes[detected], enabled.contains(guess) { return guess }
-        if let previous, enabled.contains(previous) { return previous }
-        return nil
+    /// Знакомая путаница: Whisper назвал язык, который почти наверняка значит один из включённых
+    /// (турецкий → азербайджанский, украинский → русский). nil — такой путаницы нет.
+    static func lookalike(detected: String, enabled: [String]) -> String? {
+        guard let guess = lookalikes[detected], enabled.contains(guess) else { return nil }
+        return guess
+    }
+
+    /// Кусок, распознанный на одном из включённых языков; text — уже почищенный.
+    struct Candidate: Equatable {
+        let language: String
+        let text: String
+        let confidence: Double
+    }
+
+    /// Какой из вариантов взять, когда Whisper не узнал язык. Определитель языка в Whisper
+    /// азербайджанский узнаёт плохо: на настоящей азербайджанской фразе он дал румынскому 41 %,
+    /// русскому 6 %, а азербайджанского не было и в первой шестёрке. Зато распознаёт
+    /// он его хорошо — и на родном языке речи заметно увереннее (−0.40 против −0.70 у русского).
+    /// Пустой вариант (одни «фантазии» на тишине) берётся, только если пусты все.
+    static func mostConfident(_ candidates: [Candidate]) -> Candidate? {
+        let withText = candidates.filter { !$0.text.isEmpty }
+        return (withText.isEmpty ? candidates : withText).max { $0.confidence < $1.confidence }
     }
 
     /// Самый вероятный из включённых языков.

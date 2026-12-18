@@ -13,6 +13,12 @@ import Testing
         #expect(TranscriptCleaner.clean("Thanks for watching!") == "")
     }
 
+    /// «İ» в начале: раньше после lowercased() строка не совпадала со списком.
+    @Test func dropsAzerbaijaniHallucination() {
+        #expect(TranscriptCleaner.clean("İzlədiyiniz üçün təşəkkürlər.") == "")
+        #expect(TranscriptCleaner.clean("Abunə olun!") == "")
+    }
+
     @Test func keepsRealTextThatStartsLikeHallucination() {
         let text = "Спасибо за просмотр кода, теперь поправь функцию"
         #expect(TranscriptCleaner.clean(text) == text)
@@ -105,20 +111,35 @@ import Testing
         #expect(LanguagePolicy.code(language: "russian", probabilities: ["az": 0.7, "ru": 0.2]) == "az")
     }
 
-    @Test func knownConfusionComesFirst() {
-        #expect(LanguagePolicy.fallback(detected: "tr", enabled: ["az", "ru"], previous: "ru") == "az")
-        #expect(LanguagePolicy.fallback(detected: "uk", enabled: ["az", "ru"], previous: "az") == "ru")
+    @Test func knownConfusions() {
+        #expect(LanguagePolicy.lookalike(detected: "tr", enabled: ["az", "ru"]) == "az")
+        #expect(LanguagePolicy.lookalike(detected: "uk", enabled: ["az", "ru"]) == "ru")
+        #expect(LanguagePolicy.lookalike(detected: "tr", enabled: ["ru", "en"]) == nil)
+        // Румынский — не путаница с чем-то одним: решает уверенность модели.
+        #expect(LanguagePolicy.lookalike(detected: "ro", enabled: ["az", "ru"]) == nil)
     }
 
-    /// Короткий русский кусок Whisper часто принимает за английский: берём язык прошлого куска
-    /// вместо ещё одного прохода «какой это язык» (~2 с).
-    @Test func previousLanguageForUnexpectedOne() {
-        #expect(LanguagePolicy.fallback(detected: "en", enabled: ["az", "ru"], previous: "ru") == "ru")
+    /// Цифры из настоящей записи: азербайджанская фраза, которую Whisper назвал румынской.
+    @Test func azerbaijaniWinsByConfidence() {
+        let best = LanguagePolicy.mostConfident([
+            .init(language: "az", text: "Bu arada mən Azərbaycanlı ilə dədəlaşıb görürəm.", confidence: -0.404),
+            .init(language: "ru", text: "Парадомен Азербайджанин для нашего мира.", confidence: -0.701),
+        ])
+        #expect(best?.language == "az")
     }
 
-    @Test func nothingToGuessFrom() {
-        #expect(LanguagePolicy.fallback(detected: "en", enabled: ["az", "ru"], previous: nil) == nil)
-        #expect(LanguagePolicy.fallback(detected: "en", enabled: ["az", "ru"], previous: "en") == nil)
+    /// Уверенная «фантазия» на тишине не перебивает настоящий текст.
+    @Test func emptyCandidateLosesToRealText() {
+        let best = LanguagePolicy.mostConfident([
+            .init(language: "az", text: "", confidence: -0.08),
+            .init(language: "ru", text: "Привет, как дела?", confidence: -0.5),
+        ])
+        #expect(best?.language == "ru")
+        let allEmpty = LanguagePolicy.mostConfident([
+            .init(language: "az", text: "", confidence: -0.3),
+            .init(language: "ru", text: "", confidence: -0.7),
+        ])
+        #expect(allEmpty?.text == "")
     }
 
     @Test func mostLikelyAmongEnabled() {
@@ -166,5 +187,31 @@ import Testing
         #expect(RecordingGate.verdict(samples: tone(0.2), seconds: 0.2, minSeconds: 0.4, silenceThreshold: 0.003) == .accidental)
         #expect(RecordingGate.verdict(samples: silence(1), seconds: 1, minSeconds: 0.4, silenceThreshold: 0.003) == .silence)
         #expect(RecordingGate.verdict(samples: tone(1), seconds: 1, minSeconds: 0.4, silenceThreshold: 0.003) == .speech)
+    }
+}
+
+@Suite struct WhisperResponseTests {
+    @Test func confidenceIsTokenWeightedAverage() throws {
+        let json = #"""
+        {"task":"transcribe","language":"azerbaijani","duration":2.6,"text":" Bu arada mən",
+         "segments":[{"id":0,"text":" Bu arada","avg_logprob":-0.2,"no_speech_prob":0.0,"tokens":[{},{},{}]},
+                     {"id":1,"text":" mən","avg_logprob":-0.6,"no_speech_prob":0.0,"tokens":[{}]}]}
+        """#
+        let r = try WhisperClient.parse(Data(json.utf8), requestedLanguage: "auto")
+        #expect(r.language == "azerbaijani")
+        #expect(abs((r.confidence ?? 0) - (-0.3)) < 1e-9)
+    }
+
+    @Test func plainJSONHasNoConfidence() throws {
+        let r = try WhisperClient.parse(Data(#"{"text":"Привет"}"#.utf8), requestedLanguage: "ru")
+        #expect(r.text == "Привет")
+        #expect(r.language == "ru")
+        #expect(r.confidence == nil)
+    }
+
+    @Test func serverErrorIsThrown() {
+        #expect(throws: AppError.self) {
+            try WhisperClient.parse(Data(#"{"error":"failed to read audio"}"#.utf8), requestedLanguage: "ru")
+        }
     }
 }

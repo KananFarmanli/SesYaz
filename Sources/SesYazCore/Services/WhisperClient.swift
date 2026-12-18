@@ -7,18 +7,20 @@ struct WhisperClient: Sendable {
     enum Mode: Sendable {
         /// Только текст.
         case text
-        /// Текст и определённый язык (без вероятностей — это бесплатно).
-        case textAndLanguage
+        /// Текст, определённый язык и уверенность модели (без вероятностей языков — это бесплатно).
+        case verbose
         /// Только вероятности языков, без распознавания текста.
         case detectOnly
     }
 
-    struct Result: Sendable {
+    struct Result: Sendable, Equatable {
         let text: String
         /// Как его называет whisper-server: полное имя («russian», «azerbaijani»).
         let language: String
         /// Вероятности языков по кодам («ru», «az»).
         let probabilities: [String: Double]
+        /// Средний логарифм вероятности токенов текста (ближе к 0 — увереннее). Есть только в `.verbose`.
+        let confidence: Double?
     }
 
     func isHealthy(timeout: TimeInterval = 1.5) async -> Bool {
@@ -78,16 +80,36 @@ struct WhisperClient: Sendable {
             let text = String(decoding: data, as: UTF8.self)
             throw AppError("whisper-server ответил \(code): \(text.prefix(300))")
         }
+        return try Self.parse(data, requestedLanguage: language)
+    }
+
+    /// Ответ /inference (json или verbose_json).
+    static func parse(_ data: Data, requestedLanguage: String) throws -> Result {
+        struct Token: Decodable {}
+        struct Segment: Decodable {
+            let avg_logprob: Double?
+            let tokens: [Token]?
+        }
         struct Response: Decodable {
             let text: String?
             let error: String?
             let language: String?
             let language_probabilities: [String: Double]?
+            let segments: [Segment]?
         }
         let r = try JSONDecoder().decode(Response.self, from: data)
         if let err = r.error { throw AppError("Whisper: \(err)") }
+        // Уверенность всего текста: средняя по кускам, с весом по числу токенов.
+        var weighted = 0.0, tokens = 0.0
+        for segment in r.segments ?? [] {
+            guard let logprob = segment.avg_logprob else { continue }
+            let n = Double(max(segment.tokens?.count ?? 1, 1))
+            weighted += logprob * n
+            tokens += n
+        }
         return Result(text: r.text ?? "",
-                      language: (r.language ?? language).lowercased(),
-                      probabilities: r.language_probabilities ?? [:])
+                      language: (r.language ?? requestedLanguage).lowercased(),
+                      probabilities: r.language_probabilities ?? [:],
+                      confidence: tokens > 0 ? weighted / tokens : nil)
     }
 }

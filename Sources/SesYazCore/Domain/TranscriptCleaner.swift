@@ -24,14 +24,21 @@ enum TranscriptCleaner {
         text = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let lower = text.lowercased()
-        if lower.contains("dimatorzok") { return "" }
-        let bare = lower.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
-        if hallucinations.contains(where: { bare == $0 || bare.hasPrefix($0) && bare.count < $0.count + 4 }) {
+        let bare = fold(text).trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
+        if bare.contains("dimatorzok") { return "" }
+        if foldedHallucinations.contains(where: { bare == $0 || bare.hasPrefix($0) && bare.count < $0.count + 4 }) {
             return ""
         }
         return text
     }
+
+    /// Без регистра и диакритики. Простое lowercased() превращает азербайджанскую «İ»
+    /// в «i» с отдельной точкой сверху, и «İzlədiyiniz…» не совпадало со списком.
+    private static func fold(_ s: String) -> String {
+        s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+
+    private static let foldedHallucinations = hallucinations.map(fold)
 }
 
 /// Собирает текст по кускам и помнит конец сказанного — подсказку Whisper для следующего куска.

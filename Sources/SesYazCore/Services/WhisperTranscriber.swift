@@ -19,9 +19,6 @@ protocol PieceTranscriber: AnyObject {
 final class WhisperTranscriber: PieceTranscriber {
     var config: Config
     private let server: WhisperServer
-    /// Язык последнего распознанного куска. Если Whisper назвал язык не из включённых,
-    /// кусок перераспознаётся на нём, а не после ещё одного прохода «какой это язык» (~2 с).
-    private var lastLanguage: String?
 
     init(config: Config, server: WhisperServer) {
         self.config = config
@@ -76,25 +73,29 @@ final class WhisperTranscriber: PieceTranscriber {
 
         // Whisper определяет язык сам; проверяем, что он из включённых.
         // Вероятности всех языков здесь не просим: на них сервер тратит ещё один проход модели (+1 с).
-        let first = try await client.inference(wav: wav, language: "auto", prompt: prompt, mode: .textAndLanguage)
+        let first = try await client.inference(wav: wav, language: "auto", prompt: prompt, mode: .verbose)
         let detected = LanguagePolicy.code(language: first.language, probabilities: first.probabilities)
         if languages.contains(detected) {
-            lastLanguage = detected
             return TranscribedPiece(text: TranscriptCleaner.clean(first.text), language: detected)
         }
 
-        // Язык не из включённых (азербайджанский принят за турецкий, короткий русский кусок — за английский).
-        // Берём «родственный» язык или язык предыдущего куска; спрашиваем вероятности, только если угадать не из чего.
-        let best: String
-        if let guess = LanguagePolicy.fallback(detected: detected, enabled: languages, previous: lastLanguage) {
-            best = guess
-        } else {
-            let probe = try await client.inference(wav: wav, language: "auto", prompt: "", mode: .detectOnly)
-            best = LanguagePolicy.mostLikely(probe.probabilities, among: languages) ?? languages[0]
+        // Знакомая путаница (турецкий вместо азербайджанского) — один проход на нужном языке.
+        if let guess = LanguagePolicy.lookalike(detected: detected, enabled: languages) {
+            Log.write("Whisper решил, что это «\(first.language)», повторяю как «\(guess)»")
+            let text = try await client.inference(wav: wav, language: guess, prompt: prompt, mode: .text).text
+            return TranscribedPiece(text: TranscriptCleaner.clean(text), language: guess)
         }
-        Log.write("Whisper решил, что это «\(first.language)», повторяю как «\(best)»")
-        let text = try await client.inference(wav: wav, language: best, prompt: prompt, mode: .text).text
-        lastLanguage = best
-        return TranscribedPiece(text: TranscriptCleaner.clean(text), language: best)
+
+        // Язык не узнан: распознаём на каждом включённом и берём тот, где модель увереннее.
+        var candidates: [LanguagePolicy.Candidate] = []
+        for language in languages {
+            let r = try await client.inference(wav: wav, language: language, prompt: prompt, mode: .verbose)
+            candidates.append(.init(language: language, text: TranscriptCleaner.clean(r.text),
+                                    confidence: r.confidence ?? -.infinity))
+        }
+        let best = LanguagePolicy.mostConfident(candidates) ?? candidates[0]
+        let scores = candidates.map { "\($0.language) \(String(format: "%.2f", $0.confidence))" }.joined(separator: ", ")
+        Log.write("Whisper решил, что это «\(first.language)»; уверенность: \(scores) → «\(best.language)»")
+        return TranscribedPiece(text: best.text, language: best.language)
     }
 }
